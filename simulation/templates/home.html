@@ -1,0 +1,424 @@
+﻿{% load static %}
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Simulation Trafic Avancée (Double Sens + Virages)</title>
+<style>
+    body { background: #1a202c; color: white; font-family: sans-serif; margin: 0; padding: 20px; text-align: center; }
+    #dashboard { margin-bottom: 20px; padding: 10px; background: #2d3748; border-radius: 8px; display: inline-block; }
+    .stat { display: inline-block; margin: 0 15px; font-size: 1.1em; }
+    .state-fluide { color: #48bb78; font-weight: bold; }
+    .state-ralenti { color: #ecc94b; font-weight: bold; }
+    .state-bouchon { color: #f56565; font-weight: bold; }
+
+    #simulation-container {
+        position: relative; width: 800px; height: 600px; background: url('{% static "Voiture/herbe.png" %}') center/cover; margin: 0 auto; 
+        border: 2px solid #4a5568; border-radius: 10px; overflow: hidden;
+    }
+
+    /* Grille routière: 2 H, 3 V (Double sens, largeur 60px) */
+    .road { position: absolute; background: #4a5568; }
+    .line-center { position: absolute; border: 1px dashed yellow; }
+    
+    .h1 { top: 150px; left: 0; width: 100%; height: 60px; border-top: 2px solid white; border-bottom: 2px solid white; }
+    .h2 { top: 400px; left: 0; width: 100%; height: 60px; border-top: 2px solid white; border-bottom: 2px solid white; }
+    .h1 .line-center, .h2 .line-center { top: 29px; left: 0; width: 100%; height: 0; border-top-width: 2px; }
+
+    .v1 { left: 150px; top: 0; width: 60px; height: 100%; border-left: 2px solid white; border-right: 2px solid white; }
+    .v2 { left: 400px; top: 0; width: 60px; height: 100%; border-left: 2px solid white; border-right: 2px solid white; }
+    .v3 { left: 650px; top: 0; width: 60px; height: 100%; border-left: 2px solid white; border-right: 2px solid white; }
+    .v1 .line-center, .v2 .line-center, .v3 .line-center { left: 29px; top: 0; width: 0; height: 100%; border-left-width: 2px; }
+
+    /* Masquer les bordures aux intersections */
+    .inter-cover { position: absolute; background: #4a5568; width: 56px; height: 56px; z-index: 2; }
+    
+    /* Rond-point H1-V2 (Centre: 430, 180) */
+    .roundabout {
+        position: absolute; width: 100px; height: 100px; background: #4a5568; border-radius: 50%;
+        top: 130px; left: 380px; display: flex; justify-content: center; align-items: center; z-index: 5;
+    }
+    .island { width: 50px; height: 50px; background: #38a169; border-radius: 50%; }
+
+    /* Indicateurs Feux tricolores (Affichage global à chaque coin d'intersection) */
+    .traffic-indicator {
+        position: absolute; width: 24px; height: 24px; background: #1a202c; border-radius: 4px; z-index: 10;
+        display: flex; flex-direction: column; justify-content: center; align-items: center;
+        cursor: pointer; /* Indique qu'on peut cliquer */
+    }
+    .traffic-indicator .light { width: 12px; height: 12px; border-radius: 50%; background: #2d3748; }
+    .red.active { background: #fc8181; box-shadow: 0 0 10px #fc8181; }
+    .yellow.active { background: #f6e05e; box-shadow: 0 0 10px #f6e05e; }
+    .green.active { background: #68d391; box-shadow: 0 0 10px #68d391; }
+
+    /* Véhicules */
+    .vehicle { position: absolute; width: 40px; height: 25px; z-index: 20; background-size: contain; background-repeat: no-repeat; background-position: center; transform-origin: center; transition: none; }
+
+    /* Menu contextuel pour remettre en mode automatique */
+    #feu-context-menu {
+        display: none; position: absolute; background: #e2e8f0; color: #2d3748; 
+        padding: 5px 15px; border-radius: 4px; box-shadow: 0 2px 5px rgba(0,0,0,0.5);
+        cursor: pointer; z-index: 1000; font-weight: bold; font-size: 14px;
+    }
+    #feu-context-menu:hover { background: #cbd5e0; }
+</style>
+</head>
+<body>
+
+<h1>Simulation de Trafic (Double Sens)</h1>
+<div id="dashboard">
+    <div class="stat">État: <span id="etat-markov" class="state-fluide">-</span></div>
+    <div class="stat">Phase Feux: <span id="phase-feux">-</span></div>
+    <div class="stat">Vitesse globale: <span id="vitesse-globale">0</span></div>
+</div>
+
+<div id="simulation-container">
+    <div class="road h1"><div class="line-center"></div></div>
+    <div class="road h2"><div class="line-center"></div></div>
+    <div class="road v1"><div class="line-center v-line"></div></div>
+    <div class="road v2"><div class="line-center v-line"></div></div>
+    <div class="road v3"><div class="line-center v-line"></div></div>
+
+    <!-- Caches des intersections -->
+    <div class="inter-cover" style="left: 152px; top: 152px;"></div>
+    <div class="inter-cover" style="left: 652px; top: 152px;"></div>
+    <div class="inter-cover" style="left: 152px; top: 402px;"></div>
+    <div class="inter-cover" style="left: 402px; top: 402px;"></div>
+    <div class="inter-cover" style="left: 652px; top: 402px;"></div>
+
+    <div class="roundabout"><div class="island"></div></div>
+
+    <!-- Feux d'indicateurs visuels (H1V1, H1V3, H2V1, H2V2, H2V3) -->
+    <!-- Intersection H1V1 -->
+    <!-- H (East/West) -> Top-Right & Bottom-Left -->
+    <div class="traffic-indicator h-light" style="left:215px; top:125px;"><div class="light"></div></div>
+    <div class="traffic-indicator h-light" style="left:125px; top:215px;"><div class="light"></div></div>
+    <!-- V (North/South) -> Top-Left & Bottom-Right -->
+    <div class="traffic-indicator v-light" style="left:125px; top:125px;"><div class="light"></div></div>
+    <div class="traffic-indicator v-light" style="left:215px; top:215px;"><div class="light"></div></div>
+    
+    <!-- Intersection H1V3 -->
+    <div class="traffic-indicator v-light" style="left:625px; top:125px;"><div class="light"></div></div>
+    <div class="traffic-indicator v-light" style="left:715px; top:215px;"><div class="light"></div></div>
+    <div class="traffic-indicator h-light" style="left:715px; top:125px;"><div class="light"></div></div>
+    <div class="traffic-indicator h-light" style="left:625px; top:215px;"><div class="light"></div></div>
+
+    <!-- Intersection H2V1 -->
+    <div class="traffic-indicator v-light" style="left:125px; top:375px;"><div class="light"></div></div>
+    <div class="traffic-indicator v-light" style="left:215px; top:465px;"><div class="light"></div></div>
+    <div class="traffic-indicator h-light" style="left:215px; top:375px;"><div class="light"></div></div>
+    <div class="traffic-indicator h-light" style="left:125px; top:465px;"><div class="light"></div></div>
+
+    <!-- Intersection H2V2 -->
+    <div class="traffic-indicator v-light" style="left:375px; top:375px;"><div class="light"></div></div>
+    <div class="traffic-indicator v-light" style="left:465px; top:465px;"><div class="light"></div></div>
+    <div class="traffic-indicator h-light" style="left:465px; top:375px;"><div class="light"></div></div>
+    <div class="traffic-indicator h-light" style="left:375px; top:465px;"><div class="light"></div></div>
+
+    <!-- Intersection H2V3 -->
+    <div class="traffic-indicator v-light" style="left:625px; top:375px;"><div class="light"></div></div>
+    <div class="traffic-indicator v-light" style="left:715px; top:465px;"><div class="light"></div></div>
+    <div class="traffic-indicator h-light" style="left:715px; top:375px;"><div class="light"></div></div>
+    <div class="traffic-indicator h-light" style="left:625px; top:465px;"><div class="light"></div></div>
+</div>
+<div id="feu-context-menu">Reset (Auto)</div>
+    <script>
+    // ----------------------------------------------------
+    // SYSTEME DE FEUX SYNCHRONISÉS ET MANUELS
+    // ----------------------------------------------------
+    let timer = 0;
+    let hColor = 'green';
+    let vColor = 'red';
+    
+    const contextMenu = document.getElementById('feu-context-menu');
+    let feuSelectionne = null;
+
+    // Masquer le menu contextuel si on clique ailleurs
+    document.addEventListener('click', e => {
+        if (e.target !== contextMenu) {
+            contextMenu.style.display = 'none';
+        }
+    });
+
+    // Action du bouton Reset (Auto)
+    contextMenu.addEventListener('click', () => {
+        if (feuSelectionne) {
+            feuSelectionne.classList.remove('manual');
+            contextMenu.style.display = 'none';
+        }
+    });
+
+    // Initialisation des événements pour le mode manuel des feux
+    document.querySelectorAll('.traffic-indicator').forEach(indicator => {
+        // Clic gauche : passage en mode manuel et changement de couleur (rouge -> vert -> orange/jaune -> rouge)
+        indicator.addEventListener('click', e => {
+            e.preventDefault();
+            indicator.classList.add('manual'); // Désactive le cycle automatique pour ce feu
+            
+            let lightEl = indicator.querySelector('.light');
+            if (lightEl.classList.contains('red')) {
+                lightEl.className = 'light green active';
+            } else if (lightEl.classList.contains('green')) {
+                lightEl.className = 'light yellow active';
+            } else {
+                lightEl.className = 'light red active';
+            }
+        });
+
+        // Clic droit : afficher le menu "Reset"
+        indicator.addEventListener('contextmenu', e => {
+            e.preventDefault();
+            feuSelectionne = indicator;
+            contextMenu.style.left = e.pageX + 'px';
+            contextMenu.style.top = e.pageY + 'px';
+            contextMenu.style.display = 'block';
+        });
+    });
+
+    function cycleFeux() {
+        timer++;
+        if (timer > 170) timer = 0;
+
+        let phaseTxt;
+        if (timer <= 45) { phaseTxt="H: Vert / V: Rouge"; hColor='green'; vColor='red'; }
+        else if (timer <= 50) { phaseTxt="H: Jaune / V: Rouge"; hColor='yellow'; vColor='red'; }
+        else if (timer <= 95) { phaseTxt="H: Rouge / V: Vert"; hColor='red'; vColor='green'; }
+        else if (timer <= 100) { phaseTxt="H: Rouge / V: Jaune"; hColor='red'; vColor='yellow'; }
+        else { phaseTxt="Tous Rouge"; hColor='red'; vColor='red'; }
+
+        document.getElementById('phase-feux').innerText = phaseTxt;
+        
+        // MAJ Visuelle uniquement pour les feux en mode automatique (sans la classe 'manual')
+        document.querySelectorAll('.traffic-indicator:not(.manual) .light').forEach(el => el.className = 'light');
+        document.querySelectorAll('.traffic-indicator.h-light:not(.manual) .light').forEach(el => el.classList.add(hColor, 'active'));
+        document.querySelectorAll('.traffic-indicator.v-light:not(.manual) .light').forEach(el => el.classList.add(vColor, 'active'));
+    }
+    setInterval(cycleFeux, 100);
+
+    // ----------------------------------------------------
+    // DONNÉES DE LA SIMULATION (MARKOV / MONTE CARLO)
+    // ----------------------------------------------------
+    let vitesseBase = 4;
+    async function syncBackend() {
+        try {
+            const resp = await fetch('/etat/');
+            const data = await resp.json();
+            
+            let elEtat = document.getElementById('etat-markov');
+            elEtat.innerText = data.etat.toUpperCase();
+            elEtat.className = 'state-' + data.etat;
+            vitesseBase = data.vitesse_globale;
+            document.getElementById('vitesse-globale').innerText = vitesseBase;
+
+            if(data.nouveau_vehicule) { spawnVehicle(); }
+        } catch(e) {}
+    }
+    setInterval(syncBackend, 1000);
+
+    // ----------------------------------------------------
+    // STRUCTURE DU RESEAU ET PHYSIQUE
+    // ----------------------------------------------------
+    const intersections = [
+        { id: 'H1V1', x: 180, y: 180, type: 'light' },
+        { id: 'H1V2', x: 430, y: 180, type: 'roundabout' },
+        { id: 'H1V3', x: 680, y: 180, type: 'light' },
+        { id: 'H2V1', x: 180, y: 430, type: 'light' },
+        { id: 'H2V2', x: 430, y: 430, type: 'light' },
+        { id: 'H2V3', x: 680, y: 430, type: 'light' }
+    ];
+
+    let vehicules = [];
+    const imagesVoitures = [
+        "{% static 'Voiture/taxi.png' %}", "{% static 'Voiture/voiture1.png' %}",
+        "{% static 'Voiture/voiture2.png' %}", "{% static 'Voiture/voiture3.png' %}"
+    ];
+
+    class Vehicle {
+        constructor() {
+            this.el = document.createElement('div');
+            this.el.className = 'vehicle'; 
+            let randomImg = imagesVoitures[Math.floor(Math.random() * imagesVoitures.length)];
+            this.el.style.backgroundImage = `url('${randomImg}')`;
+
+            // Spawns extremities aux 10 bouts de routes (Conduite à droite => offset +-15 par rapport au centre)
+            const spawns = [
+                { x: -30, y: 180 + 15, dir: 'E' }, { x: 830, y: 180 - 15, dir: 'W' }, // H1
+                { x: -30, y: 430 + 15, dir: 'E' }, { x: 830, y: 430 - 15, dir: 'W' }, // H2
+                { x: 180 + 15, y: 630, dir: 'N' }, { x: 180 - 15, y: -30, dir: 'S' }, // V1 
+                { x: 430 + 15, y: 630, dir: 'N' }, { x: 430 - 15, y: -30, dir: 'S' }, // V2
+                { x: 680 + 15, y: 630, dir: 'N' }, { x: 680 - 15, y: -30, dir: 'S' }  // V3
+            ];
+            
+            let s = spawns[Math.floor(Math.random() * spawns.length)];
+            this.x = s.x; this.y = s.y; this.dir = s.dir;
+            this.state = 'moving';
+            this.dead = false;
+            
+            // Décision IA pour le prochain tourne-à-gauche/-droite ou tout droit
+            this.nextTurn = this.getRandomTurn();
+
+            document.getElementById('simulation-container').appendChild(this.el);
+            this.updateDOM();
+            vehicules.push(this);
+        }
+
+        getRandomTurn() {
+            let r = Math.random();
+            if(r < 0.20) return 'L'; // 20% Gauche
+            if(r < 0.40) return 'R'; // 20% Droite
+            return 'S'; // 60% Tout Droit
+        }
+
+        updateDOM() {
+            this.el.style.left = (this.x - 20) + 'px';
+            this.el.style.top = (this.y - 12.5) + 'px';
+            if (this.state === 'in_roundabout') {
+                this.el.style.transform = `rotate(${this.angle}deg)`;
+            } else {
+                let degs = { 'E':0, 'S':90, 'W':180, 'N':270 };
+                this.el.style.transform = `rotate(${degs[this.dir]}deg)`;
+            }
+        }
+    }
+
+    function spawnVehicle() { new Vehicle(); }
+
+    // Moteur Physique (50ms)
+    setInterval(() => {
+        vehicules.forEach(veh => {
+            let moving = true;
+            let vit = vitesseBase;
+
+            // 1. COLLISION / FILES D'ATTENTE
+            if (veh.state !== 'in_roundabout') {
+                for (let other of vehicules) {
+                    if (other === veh || other.state === 'in_roundabout') continue;
+                    if (other.dir === veh.dir) { // Même voie
+                        let dx = other.x - veh.x; let dy = other.y - veh.y;
+                        // Si voiture devant et proche (50px de distance)
+                        if (veh.dir === 'E' && dx > 0 && dx < 50 && Math.abs(dy) < 15) moving = false;
+                        if (veh.dir === 'W' && dx < 0 && dx > -50 && Math.abs(dy) < 15) moving = false;
+                        if (veh.dir === 'S' && dy > 0 && dy < 50 && Math.abs(dx) < 15) moving = false;
+                        if (veh.dir === 'N' && dy < 0 && dy > -50 && Math.abs(dx) < 15) moving = false;
+                    }
+                }
+            }
+
+            // 2. DETECTION DES INTERSECTIONS DEVANT SOI
+            let cInter = null;
+            let distToInter = -1;
+
+            if (veh.state !== 'in_roundabout') {
+                for (let inter of intersections) {
+                    let d = -1;
+                    if (veh.dir === 'E' && Math.abs(veh.y - inter.y) < 20) d = inter.x - veh.x;
+                    if (veh.dir === 'W' && Math.abs(veh.y - inter.y) < 20) d = veh.x - inter.x;
+                    if (veh.dir === 'S' && Math.abs(veh.x - inter.x) < 20) d = inter.y - veh.y;
+                    if (veh.dir === 'N' && Math.abs(veh.x - inter.x) < 20) d = veh.y - inter.y;
+                    
+                    if (d > 0 && d < 60) {
+                        cInter = inter; distToInter = d; break;
+                    }
+                }
+            }
+
+            if (cInter) {
+                // Gestion Feux Tricolores
+                if (cInter.type === 'light') {
+                    let ligState = (veh.dir === 'E' || veh.dir === 'W') ? hColor : vColor;
+                    if ((ligState === 'red' || ligState === 'yellow') && distToInter < 40 && distToInter > 20) {
+                        moving = false; // Arrêt ligne de feu
+                    }
+                } 
+                // Gestion Rond-Point (Cédez le passage)
+                else if (cInter.type === 'roundabout') {
+                    if (distToInter < 50 && distToInter > 40) {
+                        let someoneInRP = vehicules.some(v => v.state === 'in_roundabout');
+                        if (someoneInRP) moving = false; // Priorité à l'anneau (Madagascar)
+                    }
+                    if (moving && distToInter <= 40) { // Entrée rond-point
+                        veh.state = 'in_roundabout';
+                        if (veh.dir === 'E') veh.roundaboutAngle = 180;
+                        if (veh.dir === 'W') veh.roundaboutAngle = 0;
+                        if (veh.dir === 'S') veh.roundaboutAngle = 270;
+                        if (veh.dir === 'N') veh.roundaboutAngle = 90;
+                        
+                        let noUTurn = {'E':'W', 'W':'E', 'S':'N', 'N':'S'}[veh.dir];
+                        let options = ['E', 'W', 'N', 'S'].filter(d => d !== noUTurn);
+                        veh.targetExit = options[Math.floor(Math.random() * options.length)];
+                    }
+                }
+            }
+
+            // 3. APPLICATION DU MOUVEMENT ET ROTATIONS
+            if (moving) {
+                let px = veh.x; let py = veh.y;
+
+                if (veh.state === 'moving') {
+                    if(veh.dir === 'E') veh.x += vit;
+                    if(veh.dir === 'W') veh.x -= vit;
+                    if(veh.dir === 'S') veh.y += vit;
+                    if(veh.dir === 'N') veh.y -= vit;
+
+                    // Exécution du Virage dans l'intersection au centre !
+                    if (cInter && cInter.type === 'light' && distToInter <= 30) {
+                        let cx = cInter.x; let cy = cInter.y;
+                        let turned = false;
+                        
+                        if (veh.nextTurn === 'R') {
+                            if(veh.dir === 'E' && px < cx - 15 && veh.x >= cx - 15) { veh.x = cx - 15; veh.dir = 'S'; turned = true; }
+                            if(veh.dir === 'W' && px > cx + 15 && veh.x <= cx + 15) { veh.x = cx + 15; veh.dir = 'N'; turned = true; }
+                            if(veh.dir === 'S' && py < cy - 15 && veh.y >= cy - 15) { veh.y = cy - 15; veh.dir = 'W'; turned = true; }
+                            if(veh.dir === 'N' && py > cy + 15 && veh.y <= cy + 15) { veh.y = cy + 15; veh.dir = 'E'; turned = true; }
+                        } else if (veh.nextTurn === 'L') {
+                            if(veh.dir === 'E' && px < cx + 15 && veh.x >= cx + 15) { veh.x = cx + 15; veh.dir = 'N'; turned = true; }
+                            if(veh.dir === 'W' && px > cx - 15 && veh.x <= cx - 15) { veh.x = cx - 15; veh.dir = 'S'; turned = true; }
+                            if(veh.dir === 'S' && py < cy + 15 && veh.y >= cy + 15) { veh.y = cy + 15; veh.dir = 'E'; turned = true; }
+                            if(veh.dir === 'N' && py > cy - 15 && veh.y <= cy - 15) { veh.y = cy - 15; veh.dir = 'W'; turned = true; }
+                        }
+
+                        if (turned) { veh.nextTurn = veh.getRandomTurn(); } // Prochaine décision après virage
+                    }
+                } 
+                else if (veh.state === 'in_roundabout') {
+                    let prevA = veh.roundaboutAngle;
+                    veh.roundaboutAngle -= vit * 1.5; // Rotation Anti-Horaire
+                    if (veh.roundaboutAngle < 0) veh.roundaboutAngle += 360; // Wrap 360
+                    
+                    let cx = 430, cy = 180;
+                    veh.x = cx + Math.cos(veh.roundaboutAngle * Math.PI / 180) * 35;
+                    veh.y = cy + Math.sin(veh.roundaboutAngle * Math.PI / 180) * 35;
+                    veh.angle = veh.roundaboutAngle - 90;
+
+                    // Condition Sortie du Rond Point
+                    let p = prevA; let c = veh.roundaboutAngle;
+                    if (p < c) p += 360; 
+                    let crossed = (tgt) => (p >= t && c <= t);
+                    let t = -1;
+
+                    if (veh.targetExit === 'E') t = 360;
+                    else if (veh.targetExit === 'N') t = 270;
+                    else if (veh.targetExit === 'W') t = 180;
+                    else if (veh.targetExit === 'S') t = 90;
+
+                    if (crossed(t)) {
+                        veh.state = 'moving';
+                        if(veh.targetExit === 'E') { veh.dir='E'; veh.x = cx + 30; veh.y = cy + 15; }
+                        if(veh.targetExit === 'N') { veh.dir='N'; veh.x = cx + 15; veh.y = cy - 30; }
+                        if(veh.targetExit === 'W') { veh.dir='W'; veh.x = cx - 30; veh.y = cy - 15; }
+                        if(veh.targetExit === 'S') { veh.dir='S'; veh.x = cx - 15; veh.y = cy + 30; }
+                        veh.nextTurn = veh.getRandomTurn();
+                    }
+                }
+            }
+
+            if (veh.x < -100 || veh.x > 900 || veh.y < -100 || veh.y > 700) { veh.dead = true; veh.el.remove(); } 
+            else { veh.updateDOM(); }
+        });
+        
+        vehicules = vehicules.filter(v => !v.dead);
+    }, 50);
+</script>
+</body>
+</html>
